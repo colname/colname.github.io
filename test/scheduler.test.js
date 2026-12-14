@@ -1,6 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { generateSchedule, generateSinglesSchedule, resolveSchedulePlan, validateSchedule } from "../src/scheduler.js";
+import { createSession, restingPlayer } from "../src/model.js";
+import { calculateRanking } from "../src/ranking.js";
 
 function roster(males, females) {
   return [
@@ -18,6 +20,66 @@ function roster(males, females) {
     }))
   ];
 }
+
+test("五人双打所有男女比例每轮各休一次，两两搭档一次、交手两次", () => {
+  for (let males = 0; males <= 5; males++) {
+    const players = roster(males, 5 - males);
+    for (const games of ["auto", "5", "10", "15"]) {
+      const { matches, plan, quality } = generateSchedule(players, games, `five-${males}-${games}`);
+      assert.equal(matches.length, games === "auto" ? 5 : Number(games));
+      assert.equal(plan.targetAppearances, matches.length * 4 / 5);
+      assert.equal(quality.maxStreak, 4);
+      assert.equal(quality.appearanceRange, 0);
+      for (let i = 0; i < matches.length; i += 5) {
+        const round = matches.slice(i, i + 5);
+        assert.equal(new Set(round.map(match => restingPlayer(players, match).id)).size, 5);
+        for (const { id } of players) {
+          const partners = [];
+          const opponents = [];
+          for (const { teams } of round) {
+            const side = teams.findIndex(team => team.includes(id));
+            if (side === -1) continue;
+            partners.push(...teams[side].filter(other => other !== id));
+            opponents.push(...teams[1 - side]);
+          }
+          const others = players.map(player => player.id).filter(other => other !== id);
+          assert.deepEqual(partners.sort(), others.sort());
+          assert.deepEqual(opponents.sort(), [...others, ...others].sort());
+        }
+      }
+    }
+  }
+});
+
+test("五人个人转按个人计分，轮休不计胜负", () => {
+  const players = roster(3, 2);
+  const scheduleResult = generateSchedule(players, "auto", "five-ranking");
+  const session = createSession({ name: "五人双打", players, scheduleResult });
+  const target = players[0].id;
+  for (const match of session.matches) {
+    match.status = "completed";
+    match.scoreRecorded = true;
+    match.score = match.teams[1].includes(target) ? { a: 16, b: 21 } : { a: 21, b: 16 };
+  }
+  const { ranking } = calculateRanking(session);
+  assert.ok(ranking.every(player => player.played === 4));
+  assert.equal(ranking[0].id, target);
+  assert.equal(ranking[0].wins, 4);
+  assert.equal(ranking[0].net, 20);
+});
+
+test("五人双打拒绝不完整轮数、重名及重复搭档，保留原有双打场数限制", () => {
+  const players = roster(2, 3);
+  const { matches, plan } = generateSchedule(players, 5, "five-validation");
+  matches[0].teams = matches[0].teams.map(team => [...team]);
+  const [a, b] = matches[0].teams;
+  [a[1], b[1]] = [b[1], a[1]];
+  assert.equal(validateSchedule(matches, players, plan).valid, false);
+  assert.throws(() => generateSchedule(players, 6), /五人/);
+  assert.throws(() => generateSchedule(roster(6, 0), 5), /场数/);
+  players[0].name = players[3].name;
+  assert.throws(() => generateSchedule(players), /姓名不能重复/);
+});
 
 test("7人14场时每人严格8场，且比赛类型配额正确", () => {
   const players = roster(4, 3);

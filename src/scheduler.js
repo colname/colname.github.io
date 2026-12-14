@@ -1,6 +1,7 @@
 import { parseRosterText } from "./roster.js?v=3";
 
 export const MATCH_TYPE_LABELS = {
+  individual: "五人个人转",
   mens: "男双",
   womens: "女双",
   mixed: "混双",
@@ -50,8 +51,8 @@ function combinations(items, size) {
 const pairKey = (a, b) => [a, b].sort().join("|");
 
 function validateRoster(players) {
-  if (players.length < 6 || players.length > 8) {
-    throw new Error("目前仅支持 6–8 人排赛。");
+  if (players.length < 5 || players.length > 8) {
+    throw new Error("双打需要 5–8 人，5 人时自动使用个人转。");
   }
 
   const normalized = players.map(player => player.name.trim().toLocaleLowerCase("zh-CN"));
@@ -126,7 +127,22 @@ function calculatePlanForGames(players, games) {
 }
 
 export function resolveSchedulePlan(players, requestedGames = "auto") {
-  validateRoster(players);
+  const { maleCount, femaleCount } = validateRoster(players);
+  if (players.length === 5) {
+    const matchCount = requestedGames === "auto" ? 5 : Number(requestedGames);
+    if (![5, 10, 15].includes(matchCount)) {
+      throw new Error("五人双打个人转可选 5、10 或 15 场。");
+    }
+    return {
+      mode: "doubles",
+      matchCount,
+      targetAppearances: matchCount * 4 / 5,
+      allowedTypes: ["individual"],
+      typeQuotas: { individual: matchCount },
+      maleCount,
+      femaleCount
+    };
+  }
   const preferred = players.length === 6
     ? [12, 9, 15, 6, 21, 14]
     : [14, 12, 21, 6, 9, 15];
@@ -396,6 +412,7 @@ export function validateSchedule(schedule, players, plan) {
   const errors = [];
   const counts = new Map(players.map(player => [player.id, 0]));
   const quotas = {
+    individual: 0,
     mens: 0,
     womens: 0,
     mixed: 0,
@@ -417,6 +434,10 @@ export function validateSchedule(schedule, players, plan) {
     if (match.type === "singles") {
       if (match.teams.length !== 2 || match.teams.some(team => team.length !== 1)) {
         errors.push(`第${index + 1}场单打组合不合法`);
+      }
+    } else if (match.type === "individual") {
+      if (players.length !== 5 || match.teams.length !== 2 || match.teams.some(team => team.length !== 2)) {
+        errors.push(`第${index + 1}场五人双打组合不合法`);
       }
     } else if (match.type === "mixed") {
       const valid = match.teams.every(team => {
@@ -444,6 +465,19 @@ export function validateSchedule(schedule, players, plan) {
     }
   });
 
+  if (plan.allowedTypes.includes("individual")) {
+    for (let start = 0; start < schedule.length; start += 5) {
+      const partners = new Set();
+      for (const match of schedule.slice(start, start + 5)) {
+        for (const team of match.teams) {
+          if (team.length === 2 && team.every(id => counts.has(id))) {
+            partners.add(pairKey(...team));
+          }
+        }
+      }
+      if (partners.size !== 10) errors.push("五人个人转每轮须覆盖全部 10 对搭档");
+    }
+  }
   players.forEach(player => {
     if (counts.get(player.id) !== plan.targetAppearances) {
       errors.push(`${player.name}的出场次数不等于${plan.targetAppearances}`);
@@ -508,8 +542,31 @@ export function generateSinglesSchedule(players, seed = "singles-round-robin") {
   return { plan, matches, seed: String(seed), quality };
 }
 
-export function generateSchedule(players, requestedGames = "auto", seed = Date.now().toString()) {
-  const plan = resolveSchedulePlan(players, requestedGames);
+function fivePlayerRotation(players, plan, seed) {
+  const rng = createRng(seed);
+  const order = [...players];
+  for (let i = order.length - 1; i > 0; i -= 1) {
+    const j = Math.floor(rng() * (i + 1));
+    [order[i], order[j]] = [order[j], order[i]];
+  }
+
+  // 每轮换一种环形站位。轮休顺序固定，避免跨轮连打超过 4 场。
+  const circles = [[0, 1, 2, 3, 4], [0, 1, 2, 4, 3], [0, 1, 3, 2, 4]];
+  const schedule = circles.slice(0, plan.matchCount / 5).flatMap(circle =>
+    order.map((_, rest) => {
+      // 以轮休者为轴，左右等距的两人搭档，每对搭档只有一个对称轴。
+      const center = circle.indexOf(rest);
+      const at = offset => order[circle[(center + offset + 5) % 5]];
+      return makeCandidate("individual", [[at(1), at(-1)], [at(2), at(-2)]]);
+    })
+  );
+  return {
+    schedule,
+    quality: buildQuality(schedule, players, { individual: schedule }, plan.targetAppearances)
+  };
+}
+
+function optimizeDoubles(players, plan, seed) {
   const candidates = generateCandidates(players, plan.allowedTypes);
   for (const type of plan.allowedTypes) {
     if (!candidates[type].length && plan.typeQuotas[type] > 0) {
@@ -535,7 +592,15 @@ export function generateSchedule(players, requestedGames = "auto", seed = Date.n
     throw new Error("没有在计算限制内找到合法赛程，请重新生成或调整场数。");
   }
 
-  const matches = best.map((candidate, index) => ({
+  return { schedule: best, quality: bestQuality };
+}
+
+export function generateSchedule(players, requestedGames = "auto", seed = Date.now().toString()) {
+  const plan = resolveSchedulePlan(players, requestedGames);
+  const { schedule, quality } = players.length === 5
+    ? fivePlayerRotation(players, plan, seed)
+    : optimizeDoubles(players, plan, seed);
+  const matches = schedule.map((candidate, index) => ({
     id: `match_${index + 1}`,
     order: index + 1,
     court: 1,
@@ -556,6 +621,6 @@ export function generateSchedule(players, requestedGames = "auto", seed = Date.n
     plan,
     matches,
     seed: String(seed),
-    quality: bestQuality
+    quality
   };
 }

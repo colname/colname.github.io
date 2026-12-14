@@ -1,9 +1,9 @@
-import { createPlayers, createSession, createSinglesPlayers, formatDuration, matchTypeLabel, playerMap } from "./model.js?v=16";
-import { generateSchedule, generateSinglesSchedule, MATCH_TYPE_LABELS, parseNames } from "./scheduler.js?v=19";
+import { createPlayers, createSession, createSinglesPlayers, formatDuration, matchTypeLabel, playerMap, restingPlayer } from "./model.js?v=17";
+import { generateSchedule, generateSinglesSchedule, MATCH_TYPE_LABELS, parseNames } from "./scheduler.js?v=20";
 import { formatRosterEntry, parseGroupedRosterText, parseRosterEntries } from "./roster.js?v=3";
 import { activeSession, loadStore, removeSession, saveStore, setActiveSession, upsertSession } from "./storage.js?v=8";
 import { calculateRanking } from "./ranking.js?v=9";
-import { copySessionCSV, shareResultImage, shareScheduleImage } from "./export.js?v=17";
+import { copySessionCSV, shareResultImage, shareScheduleImage } from "./export.js?v=18";
 import {
   buildLiveUrl,
   closeLiveRoom,
@@ -64,6 +64,12 @@ function updateRosterCount({ inputId, countId, target, targetLabel }) {
   $(countId).textContent = target || targetLabel
     ? `已识别 ${count} / ${targetLabel || target} 人`
     : `已识别 ${count} 人`;
+  if (inputId !== "singlesPlayers") {
+    const other = inputId === "malePlayers" ? "femalePlayers" : "malePlayers";
+    const five = count + parseNames($(other).value).length === 5;
+    $("standardGames").classList.toggle("hidden", five);
+    $("fivePlayerGames").classList.toggle("hidden", !five);
+  }
   return count;
 }
 
@@ -111,15 +117,15 @@ function applyGroupedRoster(value) {
   if (withLevel) summary.push(`保留等级 ${withLevel}人`);
   if (groupSummary) summary.push(`原接龙分组：${groupSummary}`);
   if (parsed.unknown.length) summary.push(`未识别性别：${parsed.unknown.join("、")}`);
-  const outsideRosterLimit = recognized < 6 || recognized > 8;
-  if (outsideRosterLimit) summary.push("当前一次轮转支持6–8人，请在下方保留本次上场人员");
+  const outsideRosterLimit = recognized < 5 || recognized > 8;
+  if (outsideRosterLimit) summary.push("当前一次轮转支持5–8人，请在下方保留本次上场人员");
 
   status.textContent = summary.join(" · ");
   status.classList.add(parsed.unknown.length || outsideRosterLimit ? "warning" : "success");
   showToast(parsed.unknown.length
     ? `已填入 ${recognized} 人，另有 ${parsed.unknown.length} 人需手动分组`
     : outsideRosterLimit
-      ? `已导入 ${recognized} 人，请保留6–8人参加本次轮转`
+      ? `已导入 ${recognized} 人，请保留5–8人参加本次轮转`
       : `已自动分组 ${recognized} 人`);
 }
 
@@ -266,7 +272,7 @@ function switchSetupMode(mode) {
   $("singlesScheduleForm").classList.toggle("hidden", mode !== "singles");
   $("setupTitle").textContent = mode === "doubles" ? "生成双打赛程" : "生成单打轮转";
   $("setupDescription").textContent = mode === "doubles"
-    ? "支持6–8人任意男女比例；先保证场次公平，再优化搭档、对手和连续出场。"
+    ? "支持 5–8 人双打，男女比例不限。填入 5 人自动开启五人个人转。"
     : "支持4人或5人单循环；每两人交手一次，并自动减少连续出场。";
   renderPreview();
 }
@@ -275,6 +281,11 @@ function buildMetric(label, value) {
   const card = element("div", "metric");
   card.append(element("strong", "", value), element("span", "", label));
   return card;
+}
+
+function restLabel(players, match) {
+  const player = restingPlayer(players, match);
+  return player ? `轮休 · ${player.name}` : "";
 }
 
 function renderPreview() {
@@ -312,7 +323,9 @@ function renderPreview() {
   const hasCrossTypeMatch = preview.result.plan.allowedTypes.some(type =>
     type === "mixedMens" || type === "mixedWomens"
   );
-  panel.append(element("p", "note", singles
+  panel.append(element("p", "note", preview.result.plan.allowedTypes.includes("individual")
+    ? "五人个人转 · 每轮 5 场，每人轮休 1 场，每两人搭档 1 次、交手 2 次。"
+    : singles
     ? `轮转规则：${quotaText}，每两人交手一次。`
     : `比赛配额：${quotaText}${hasCrossTypeMatch ? "；跨类型对阵可现场自行约定让分" : ""}；随机种子：${preview.result.seed}`));
 
@@ -327,7 +340,13 @@ function renderPreview() {
       buildTeamPlayers(previewSession, match.teams[1], "preview-team team-player-list")
     );
     row.append(matchup);
-    row.append(element("span", "type-pill", matchTypeLabel(match.type)));
+    const rest = restLabel(preview.players, match);
+    if (rest) {
+      row.classList.add("five-player-match");
+      row.append(element("span", "resting-player", rest));
+    } else {
+      row.append(element("span", "type-pill", matchTypeLabel(match.type)));
+    }
     panel.append(row);
   });
 
@@ -377,6 +396,7 @@ function renderScore() {
   $("progressBar").style.width = `${done / session.matches.length * 100}%`;
   $("roundBadge").textContent = `第 ${match.order} 场`;
   $("typeText").textContent = matchTypeLabel(match.type);
+  $("scoreRest").textContent = restLabel(session.players, match);
   renderTeamPlayers($("leftTeam"), session, match.teams[0]);
   renderTeamPlayers($("rightTeam"), session, match.teams[1]);
   const scoreRecorded = match.scoreRecorded !== false;
@@ -631,6 +651,8 @@ function buildResultRoundCard(session, match, { interactive = false, current = f
   }
   matchup.append(left, element("span", "result-colon", recorded ? ":" : "VS"), right);
   card.append(matchup);
+  const rest = restLabel(session.players, match);
+  if (rest) card.append(element("div", "resting-player", rest));
   card.append(element(
     "div",
     `result-round-footer${recorded ? "" : " unrecorded"}`,
@@ -687,6 +709,7 @@ function renderLiveViewer(room = liveRoomData) {
 
   $("liveRoundBadge").textContent = `第 ${match.order} 场`;
   $("liveTypeText").textContent = matchTypeLabel(match.type);
+  $("liveRest").textContent = restLabel(session.players, match);
   renderTeamPlayers($("liveLeftTeam"), session, match.teams[0]);
   renderTeamPlayers($("liveRightTeam"), session, match.teams[1]);
   const recorded = match.scoreRecorded !== false;
@@ -956,7 +979,8 @@ $("doublesScheduleForm").addEventListener("submit", async event => {
       const femaleEntries = parseRosterEntries($("femalePlayers").value);
       const players = createPlayers(maleEntries, femaleEntries);
       const seed = `${Date.now()}-${players.map(player => player.name).join("-")}`;
-      const result = generateSchedule(players, $("matchCount").value, seed);
+      const games = players.length === 5 ? $("fiveMatchCount") : $("matchCount");
+      const result = generateSchedule(players, games.value, seed);
       return { mode: "doubles", name: $("doublesSessionName").value, players, result };
     }
   });
@@ -1102,7 +1126,7 @@ window.addEventListener("beforeunload", () => {
 if ("serviceWorker" in navigator) {
   window.addEventListener("load", async () => {
     try {
-      const registration = await navigator.serviceWorker.register("./sw.js?v=15", { updateViaCache: "none" });
+      const registration = await navigator.serviceWorker.register("./sw.js?v=16", { updateViaCache: "none" });
       await registration.update();
     } catch (error) {
       console.warn("Service Worker 更新失败：", error);

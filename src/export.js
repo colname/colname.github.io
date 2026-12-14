@@ -1,5 +1,5 @@
 import { calculateRanking } from "./ranking.js?v=9";
-import { formatDuration, matchTypeLabel, teamName } from "./model.js?v=16";
+import { formatDuration, matchTypeLabel, restingPlayer, teamName } from "./model.js?v=17";
 
 export function buildCSV(session) {
   const rows = [["场次", "类型", "对阵", "比分", "用时", "状态"]];
@@ -153,6 +153,12 @@ export function createScheduleCanvas(session) {
     ctx.font = '850 20px -apple-system,"PingFang SC",sans-serif';
     ctx.textAlign = "center";
     ctx.fillText(`第${match.order}场`, 114, cardY + 54);
+    const rest = restingPlayer(session.players, match);
+    if (rest) {
+      ctx.fillStyle = "#fcd38b";
+      ctx.font = '800 24px -apple-system,"PingFang SC",sans-serif';
+      ctx.fillText(fitText(ctx, `轮休 · ${rest.name}`, 660), width / 2, cardY + 54);
+    }
 
     const type = matchTypeLabel(match.type);
     ctx.font = '750 19px -apple-system,"PingFang SC",sans-serif';

@@ -11,7 +11,7 @@
   <title>YJUN羽毛球管理工具</title>
   <link rel="manifest" href="./manifest.webmanifest">
   <link rel="apple-touch-icon" href="./icon-180.png">
-  <link rel="stylesheet" href="./assets/app.css?v=20">
+  <link rel="stylesheet" href="./assets/app.css?v=21">
 </head>
 <body>
   <main class="live-app hidden" id="liveView">
@@ -38,6 +38,7 @@
         <div class="versus">VS</div>
         <div class="team" id="liveRightTeam">—</div>
       </div>
+      <div class="resting-player" id="liveRest"></div>
       <div class="live-score" id="liveScoreBlock">
         <strong id="liveScoreA">0</strong>
         <span>:</span>
@@ -79,7 +80,7 @@
       <div class="hero">
         <span class="eyebrow">一个场地 · 每场四人</span>
         <h1 id="setupTitle">生成双打赛程</h1>
-        <p id="setupDescription">支持6–8人任意男女比例；先保证场次公平，再优化搭档、对手和连续出场。</p>
+        <p id="setupDescription">支持 5–8 人双打，男女比例不限。填入 5 人自动开启五人个人转。</p>
       </div>
 
       <div class="mode-switch" role="tablist" aria-label="选择比赛模式">
@@ -118,7 +119,7 @@
           </label>
           <button type="button" class="paste-roster-btn" data-paste-target="femalePlayers">从剪贴板粘贴女生接龙</button>
         </div>
-        <label>
+        <label id="standardGames">
           <span>比赛场数</span>
           <select id="matchCount">
             <option value="auto">自动推荐</option>
@@ -130,6 +131,20 @@
             <option value="21">21 场</option>
           </select>
         </label>
+        <div id="fivePlayerGames" class="hidden">
+          <label>
+            <span>五人个人转 · 比赛场数</span>
+            <select id="fiveMatchCount">
+              <option value="5">5 场 · 1 轮 · 每人打 4 场</option>
+              <option value="10">10 场 · 2 轮 · 每人打 8 场</option>
+              <option value="15">15 场 · 3 轮 · 每人打 12 场</option>
+            </select>
+          </label>
+          <div class="singles-rule">
+            <strong>每轮打 4 场，轮休 1 场</strong>
+            <span>不分男女，每两人搭档 1 次、交手 2 次，按个人成绩排名。</span>
+          </div>
+        </div>
         <button class="primary-btn" type="submit" id="generateDoublesBtn">生成双打赛程</button>
       </form>
 
@@ -210,6 +225,7 @@
             <div class="versus">VS</div>
             <div class="team" id="rightTeam"></div>
           </div>
+          <div class="resting-player" id="scoreRest"></div>
           <div class="score-entry-intro" id="scoreEntryIntro">
             <button class="record-score-btn" type="button" id="toggleScoreBtn">录入比分</button>
             <span>可选；不录比分也能直接结束比赛</span>
@@ -313,6 +329,6 @@
   </nav>
 
   <div class="toast" id="toast"></div>
-  <script type="module" src="./src/app.js?v=22"></script>
+  <script type="module" src="./src/app.js?v=23"></script>
 </body>
 </html>

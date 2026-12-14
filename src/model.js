@@ -89,6 +89,7 @@ export function teamName(session, team) {
 
 export function matchTypeLabel(type) {
   return {
+    individual: "五人个人转",
     mens: "男双",
     womens: "女双",
     mixed: "混双",
@@ -96,6 +97,12 @@ export function matchTypeLabel(type) {
     mixedWomens: "混双 vs 女双",
     singles: "单打"
   }[type] || type;
+}
+
+export function restingPlayer(players, match) {
+  if (match.type !== "individual") return null;
+  const playing = match.teams.flat();
+  return players.find(player => !playing.includes(player.id));
 }
 
 export function validFinalScore(score, rule) {

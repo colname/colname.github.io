@@ -1,18 +1,18 @@
-const CACHE_NAME = "yjun-badminton-v22";
+const CACHE_NAME = "yjun-badminton-v23";
 const OFFLINE_ASSETS = [
   "./",
   "./index.html",
   "./manifest.webmanifest",
   "./icon-180.png",
   "./icon-512.png",
-  "./assets/app.css?v=20",
-  "./src/app.js?v=22",
-  "./src/model.js?v=16",
-  "./src/scheduler.js?v=19",
+  "./assets/app.css?v=21",
+  "./src/app.js?v=23",
+  "./src/model.js?v=17",
+  "./src/scheduler.js?v=20",
   "./src/roster.js?v=3",
   "./src/storage.js?v=8",
   "./src/ranking.js?v=9",
-  "./src/export.js?v=17",
+  "./src/export.js?v=18",
   "./src/cloud-config.js?v=12",
   "./src/realtime.js?v=12"
 ];
