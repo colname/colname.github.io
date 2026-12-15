@@ -1,7 +1,13 @@
 import { calculateRanking } from "./ranking.js?v=9";
 import { formatDuration, matchTypeLabel, restingPlayer, teamName } from "./model.js?v=17";
 
+function resultView(session) {
+  if (!session.hideLevels) return session;
+  return { ...session, players: session.players.map(p => ({ ...p, level: "" })) };
+}
+
 export function buildCSV(session) {
+  session = resultView(session);
   const rows = [["场次", "类型", "对阵", "比分", "用时", "状态"]];
   session.matches.forEach(match => {
     rows.push([
@@ -14,11 +20,11 @@ export function buildCSV(session) {
     ]);
   });
   const { ranking, validMatches } = calculateRanking(session);
-  rows.push([], ["个人排名"], ["排名", "队员", "等级", "场次", "胜", "负", "净胜分"]);
+  rows.push([], ["个人排名"], ["排名", "队员", ...(session.hideLevels ? [] : ["等级"]), "场次", "胜", "负", "净胜分"]);
   ranking.forEach(player => rows.push([
     validMatches ? player.rank : "",
     player.name,
-    player.level,
+    ...(session.hideLevels ? [] : [player.level]),
     player.played,
     player.wins,
     player.losses,
@@ -186,6 +192,7 @@ export function createScheduleCanvas(session) {
 }
 
 export function createResultCanvas(session) {
+  session = resultView(session);
   const { ranking, validMatches } = calculateRanking(session);
   const width = 1242;
   const rankingRowHeight = 78;
@@ -240,7 +247,7 @@ export function createResultCanvas(session) {
       ctx.fillStyle = "#07111f";
       ctx.font = '850 20px -apple-system,"PingFang SC",sans-serif';
       ctx.textAlign = "center";
-      ctx.fillText(`${player.level}级`, 584, rowTop + 43);
+      ctx.fillText(`L${player.level}`, 584, rowTop + 43);
       ctx.textAlign = "left";
     }
     ctx.fillStyle = "#f8fafc";

@@ -3,18 +3,20 @@ import { generateSchedule, generateSinglesSchedule, MATCH_TYPE_LABELS, parseName
 import { formatRosterEntry, parseGroupedRosterText, parseRosterEntries } from "./roster.js?v=3";
 import { activeSession, loadStore, removeSession, saveStore, setActiveSession, upsertSession } from "./storage.js?v=8";
 import { calculateRanking } from "./ranking.js?v=9";
-import { copySessionCSV, shareResultImage, shareScheduleImage } from "./export.js?v=18";
+import { copySessionCSV, shareResultImage, shareScheduleImage } from "./export.js?v=24";
 import {
   buildLiveUrl,
-  closeLiveRoom,
   createLiveRoom,
   getLiveRoom,
   primarySiteUrl,
   realtimeConfigured,
   roomIdFromUrl,
-  updateLiveRoom,
   watchLiveRoom
-} from "./realtime.js?v=12";
+} from "./realtime.js?v=24";
+import { hostSync } from "./host-sync.js?v=25";
+import { renderEditor } from "./editor.js?v=26";
+import { entries, renderLevels, labelLevel } from "./levels.js?v=24";
+import { githubSite, handoffUrl, readHandoff, forwardedRoomUrl } from "./handoff.js?v=27";
 
 const $ = id => document.getElementById(id);
 const store = loadStore();
@@ -23,11 +25,14 @@ let toastTimer = null;
 let wakeLock = null;
 let touchStartX = null;
 let setupMode = "doubles";
-let liveSyncTimer = null;
+const hosts = new Map();
 let liveRoomData = null;
 let liveWatcher = null;
 let livePollTimer = null;
+let lastRoomUpdate = 0;
+let fetchingRoom = false;
 const requestedLiveRoomId = roomIdFromUrl();
+const githubEntry = location.origin === new URL(githubSite).origin;
 
 function element(tag, className, text) {
   const node = document.createElement(tag);
@@ -70,7 +75,15 @@ function updateRosterCount({ inputId, countId, target, targetLabel }) {
     $("standardGames").classList.toggle("hidden", five);
     $("fivePlayerGames").classList.toggle("hidden", !five);
   }
+  clearPreview();
+  renderLevels(clearPreview);
   return count;
+}
+
+function clearPreview() {
+  if (!preview) return;
+  preview = null;
+  renderPreview();
 }
 
 async function pasteRosterFromClipboard(targetId) {
@@ -193,25 +206,29 @@ function currentMatch(session = currentSession()) {
   return session.matches.find(match => match.id === session.runtime.currentMatchId) || session.matches[0] || null;
 }
 
-function queueLiveSync(session, delay = 350) {
-  if (!session?.liveShare?.active || !session.liveShare.roomId) return;
-  clearTimeout(liveSyncTimer);
-  liveSyncTimer = setTimeout(async () => {
-    try {
-      await updateLiveRoom(session.liveShare.roomId, session);
-      session.liveShare.lastSyncedAt = new Date().toISOString();
-      session.liveShare.syncError = null;
-    } catch (error) {
-      session.liveShare.syncError = error?.message || "同步失败";
-    }
-    upsertSession(store, session);
-    renderLiveShare(session);
-  }, delay);
+function ensureHost(session) {
+  const share = session?.liveShare;
+  if (!share?.active || requestedLiveRoomId) return;
+  if (hosts.has(share.roomId)) return hosts.get(share.roomId);
+  const sync = hostSync(session, conflicts => {
+    if (!store.sessions.includes(session) || share !== session.liveShare) return;
+    if (!share.active) hosts.delete(share.roomId);
+    saveStore(store);
+    if (currentSession() !== session) return;
+    if (conflicts) {
+      renderAll();
+      if (conflicts.length) showToast("第 " + conflicts.join("、") + " 场已被其他人修改，请核对云端比分");
+    } else renderLiveShare(session);
+  });
+  hosts.set(share.roomId, sync);
+  sync.connect();
+  return sync;
 }
 
 function persistSession(session, makeActive = true) {
+  if (session.liveShare?.active) session.liveShare.dirty = true;
   upsertSession(store, session, makeActive);
-  queueLiveSync(session);
+  ensureHost(session)?.schedule();
 }
 
 function displayedElapsed(session, match) {
@@ -425,10 +442,10 @@ function renderLiveShare(session = currentSession()) {
   }
   if (!active) {
     const configured = realtimeConfigured();
-    $("liveShareStatus").textContent = configured
+    $("liveShareStatus").textContent = githubEntry ? "转到腾讯云继续本场，保留当前比分" : configured
       ? "未开启，只保存在你的手机"
       : "实时共享请使用腾讯稳定版";
-    $("startLiveBtn").textContent = configured ? "开启共享" : "打开稳定版";
+    $("startLiveBtn").textContent = configured || githubEntry ? "开启共享" : "打开稳定版";
     return;
   }
   const shareUrl = session.liveShare.url || buildLiveUrl(session.liveShare.roomId);
@@ -436,12 +453,28 @@ function renderLiveShare(session = currentSession()) {
   $("liveShareLink").textContent = shareUrl;
   $("liveShareStatus").textContent = session.liveShare.syncError
     ? `同步暂时中断：${session.liveShare.syncError}`
-    : "共享中 · 朋友只能观看";
+    : session.liveShare.dirty ? "正在同步…" : "共享中 · 观战只读，记分员可录入";
+  $("copyScorer").classList.toggle("hidden", !session.liveShare.scorerKey);
+  $("directLinks").classList.toggle("hidden", !session.githubEntry);
+  $("scorerHint").textContent = session.liveShare.scorerKey
+    ? "记分链接可修改各场比分，仅发给记分员。"
+    : "旧房间仅支持观战，结束并重新开启共享即可多人记分。";
 }
 
 async function startLiveSharing() {
   const session = currentSession();
   if (!session) return;
+  if (githubEntry) {
+    if (!confirm("将暂停计时，并把本次名单、等级、赛程和比分带到腾讯云。原记录仍留在这里，后续记分请在腾讯云继续。")) return;
+    pauseTimer(session);
+    renderScore();
+    try {
+      location.assign(handoffUrl(session));
+    } catch (error) {
+      showToast(error.message || "无法转到腾讯云");
+    }
+    return;
+  }
   if (!realtimeConfigured()) {
     window.location.href = primarySiteUrl();
     return;
@@ -450,7 +483,9 @@ async function startLiveSharing() {
   button.disabled = true;
   button.textContent = "正在开启…";
   try {
+    if (!confirm("将本次活动的名单、等级和比分上传至公开可读的共享房间。建议使用昵称，确定开启吗？")) return;
     const room = await createLiveRoom(session);
+    if (session.githubEntry) room.url = buildLiveUrl(room.roomId, githubSite);
     session.liveShare = {
       ...room,
       active: true,
@@ -458,7 +493,7 @@ async function startLiveSharing() {
       lastSyncedAt: new Date().toISOString(),
       syncError: null
     };
-    upsertSession(store, session);
+    persistSession(session);
     renderAll();
     showToast("实时共享已开启");
   } catch (error) {
@@ -475,7 +510,8 @@ async function stopLiveSharing() {
   if (!confirm("确定结束本次实时共享吗？朋友的观战页面将停止更新。")) return;
   $("stopLiveBtn").disabled = true;
   try {
-    await closeLiveRoom(session.liveShare.roomId, session);
+    await ensureHost(session).close();
+    hosts.delete(session.liveShare.roomId);
     session.liveShare.active = false;
     session.liveShare.stoppedAt = new Date().toISOString();
     upsertSession(store, session);
@@ -488,15 +524,27 @@ async function stopLiveSharing() {
   }
 }
 
-async function copyLiveLink() {
+async function copyScorerLink(direct = false) {
+  const share = currentSession()?.liveShare;
+  if (!share?.active || !share.scorerKey) return;
+  const url = (direct ? buildLiveUrl(share.roomId) : share.url) + "#score=" + share.scorerKey;
+  try {
+    await navigator.clipboard.writeText(url);
+    showToast("记分链接已复制，请私发给记分员");
+  } catch {
+    prompt("请复制完整记分链接，仅发给记分员", url);
+  }
+}
+
+async function copyLiveLink(direct = false) {
   const session = currentSession();
-  const url = session?.liveShare?.url;
+  const url = direct ? buildLiveUrl(session.liveShare.roomId) : session?.liveShare?.url;
   if (!url) return;
   try {
     await navigator.clipboard.writeText(url);
     showToast("观战链接已复制");
   } catch {
-    showToast("复制失败，请长按链接复制");
+    prompt("请复制观战链接", url);
   }
 }
 
@@ -520,6 +568,7 @@ async function shareLiveLink() {
 }
 
 function renderRanking(session) {
+  $("showLevels").checked = !session.hideLevels;
   const { ranking, validMatches } = calculateRanking(session);
   $("rankingStatus").textContent = `${validMatches} 场有效结果`;
   const root = $("rankingList");
@@ -532,7 +581,7 @@ function renderRanking(session) {
     const net = player.net > 0 ? `+${player.net}` : String(player.net);
     row.append(
       element("span", "", rank),
-      buildRankingPlayer(player),
+      buildRankingPlayer(player, session.hideLevels),
       element("span", "", String(player.wins)),
       element("span", "", String(player.losses)),
       element("span", player.net > 0 ? "positive" : player.net < 0 ? "negative" : "", net)
@@ -541,10 +590,10 @@ function renderRanking(session) {
   });
 }
 
-function buildRankingPlayer(player) {
+function buildRankingPlayer(player, hideLevels) {
   const cell = element("span", "ranking-player");
   cell.append(element("span", "ranking-player-name", player.name));
-  if (player.level) cell.append(element("span", `player-level-pill ${levelTone(player.level)}`, `${player.level}级`));
+  if (player.level && !hideLevels) cell.append(element("span", `player-level-pill ${levelTone(player.level)}`, labelLevel(player.level)));
   return cell;
 }
 
@@ -565,7 +614,7 @@ function buildTeamPlayers(session, team, className = "team-player-list") {
     if (index > 0) item.append(element("span", "team-player-plus", "＋"));
     item.append(element("span", "team-player-name", player?.name || "未知队员"));
     if (player?.level) {
-      const badge = element("span", `team-level-icon ${levelTone(player.level)}`, player.level);
+      const badge = element("span", `team-level-icon ${levelTone(player.level)}`, labelLevel(player.level));
       badge.setAttribute("aria-label", `等级 ${player.level}`);
       item.append(badge);
     }
@@ -698,7 +747,7 @@ function renderLiveViewer(room = liveRoomData) {
   $("liveSessionName").textContent = session.name;
   $("liveStatusText").textContent = room.live === false
     ? "本次共享已结束，以下是最后一次记录"
-    : "比分由主持人实时更新";
+    : "比分、赛程和排名实时同步";
   $("liveUpdatedAt").textContent = liveTimestamp(room.updatedAt)
     ? `更新 ${liveTimestamp(room.updatedAt)}`
     : "";
@@ -731,7 +780,7 @@ function renderLiveViewer(room = liveRoomData) {
     const net = player.net > 0 ? `+${player.net}` : String(player.net);
     row.append(
       element("span", "", rank),
-      buildRankingPlayer(player),
+      buildRankingPlayer(player, session.hideLevels),
       element("span", "", String(player.wins)),
       element("span", "", String(player.losses)),
       element("span", player.net > 0 ? "positive" : player.net < 0 ? "negative" : "", net)
@@ -754,17 +803,40 @@ function showLiveViewerError(message) {
   $("liveProgressText").textContent = "请稍后刷新页面";
 }
 
+function receiveLiveRoom(room) {
+  if (!room || room.revision < liveRoomData?.revision) return;
+  lastRoomUpdate = Date.now();
+  if (room.version === 2 && room.revision === liveRoomData?.revision) {
+    if (room.live && $("liveStatusText").dataset.offline) {
+      delete $("liveStatusText").dataset.offline;
+      $("liveStatusText").textContent = "比分、赛程和排名实时同步";
+    }
+    return;
+  }
+  liveRoomData = room;
+  if (room.live === false) {
+    liveWatcher?.close?.();
+    clearInterval(livePollTimer);
+    livePollTimer = null;
+  }
+  renderLiveViewer();
+  return renderEditor(room, receiveLiveRoom);
+}
+
 function startLivePolling(roomId) {
-  if (livePollTimer) return;
+  if (livePollTimer || liveRoomData?.live === false) return;
   livePollTimer = setInterval(async () => {
+    // A mobile socket may silently miss an update without firing onError.
+    if (fetchingRoom || document.visibilityState === "hidden" || Date.now() - lastRoomUpdate < 4000) return;
+    fetchingRoom = true;
     try {
       const room = await getLiveRoom(roomId);
-      if (room) {
-        liveRoomData = room;
-        renderLiveViewer();
-      }
+      await receiveLiveRoom(room);
     } catch {
-      // Keep the last received result visible while the network recovers.
+      $("liveStatusText").dataset.offline = "1";
+      $("liveStatusText").textContent = "连接中断，显示上次收到的比分，正在重试";
+    } finally {
+      fetchingRoom = false;
     }
   }, 5000);
 }
@@ -778,15 +850,13 @@ async function initLiveViewer(roomId) {
       showLiveViewerError("观战房间不存在或已经失效");
       return;
     }
-    liveRoomData = room;
-    renderLiveViewer();
+    await receiveLiveRoom(room);
+    if (room.live === false) return;
+    startLivePolling(roomId);
     liveWatcher = await watchLiveRoom(roomId, {
-      onChange(nextRoom) {
-        if (!nextRoom) return;
-        liveRoomData = nextRoom;
-        renderLiveViewer();
-      },
+      onChange: receiveLiveRoom,
       onError() {
+        $("liveStatusText").dataset.offline = "1";
         $("liveStatusText").textContent = "实时连接不稳定，正在自动刷新";
         startLivePolling(roomId);
       }
@@ -844,6 +914,7 @@ function renderHistory() {
       });
       const remove = element("button", "danger", "删除");
       remove.addEventListener("click", () => {
+        if (session.liveShare?.active) return showToast("请先进入计分页结束共享");
         if (!confirm(`确定删除“${session.name}”吗？此操作只删除当前设备上的新版记录。`)) return;
         removeSession(store, session.id);
         renderAll();
@@ -857,6 +928,7 @@ function renderHistory() {
 
 function renderAll() {
   const session = currentSession();
+  ensureHost(session);
   $("sessionSubtitle").textContent = session ? session.name : "排赛、计分与排名";
   renderPreview();
   renderScore();
@@ -894,6 +966,7 @@ function changeScore(side, nextValue, { render = true, feedback = true } = {}) {
   const match = currentMatch(session);
   if (!session || !match) return;
   match.score[side] = normalizeScoreValue(nextValue);
+  match.scoreVersion = (match.scoreVersion || 0) + 1;
   match.scoreRecorded = true;
   if (match.status === "completed") {
     match.status = "pending";
@@ -910,6 +983,7 @@ function setScoreRecorded(enabled) {
   const match = currentMatch(session);
   if (!session || !match) return;
   match.scoreRecorded = enabled;
+  match.scoreVersion = (match.scoreVersion || 0) + 1;
   if (match.status === "completed") {
     match.status = "pending";
     match.completedAt = null;
@@ -931,6 +1005,7 @@ function finishCurrentMatch() {
   }
   pauseTimer(session, false);
   match.status = "completed";
+  match.scoreVersion = (match.scoreVersion || 0) + 1;
   match.completedAt ||= new Date().toISOString();
   const index = session.matches.findIndex(item => item.id === match.id);
   const next = session.matches.find((item, itemIndex) => item.status !== "completed" && itemIndex > index) ||
@@ -975,8 +1050,8 @@ $("doublesScheduleForm").addEventListener("submit", async event => {
     loadingText: "正在计算双打赛程…",
     idleText: "生成双打赛程",
     create: () => {
-      const maleEntries = parseRosterEntries($("malePlayers").value);
-      const femaleEntries = parseRosterEntries($("femalePlayers").value);
+      const maleEntries = entries("malePlayers");
+      const femaleEntries = entries("femalePlayers");
       const players = createPlayers(maleEntries, femaleEntries);
       const seed = `${Date.now()}-${players.map(player => player.name).join("-")}`;
       const games = players.length === 5 ? $("fiveMatchCount") : $("matchCount");
@@ -993,7 +1068,7 @@ $("singlesScheduleForm").addEventListener("submit", async event => {
     loadingText: "正在生成单打轮转…",
     idleText: "生成单打轮转",
     create: () => {
-      const players = createSinglesPlayers(parseRosterEntries($("singlesPlayers").value));
+      const players = createSinglesPlayers(entries("singlesPlayers"));
       const seed = `${Date.now()}-${players.map(player => player.name).join("-")}`;
       const result = generateSinglesSchedule(players, seed);
       return { mode: "singles", name: $("singlesSessionName").value, players, result };
@@ -1068,7 +1143,17 @@ $("finishBtn").addEventListener("click", finishCurrentMatch);
 $("prevBtn").addEventListener("click", () => adjacentMatch(-1));
 $("nextBtn").addEventListener("click", () => adjacentMatch(1));
 $("startLiveBtn").addEventListener("click", startLiveSharing);
-$("copyLiveBtn").addEventListener("click", copyLiveLink);
+$("copyLiveBtn").addEventListener("click", () => copyLiveLink());
+$("copyScorer").addEventListener("click", () => copyScorerLink());
+$("directViewer").addEventListener("click", () => copyLiveLink(true));
+$("directScorer").addEventListener("click", () => copyScorerLink(true));
+$("showLevels").addEventListener("change", () => {
+  const session = currentSession();
+  if (!session) return;
+  session.hideLevels = !$("showLevels").checked;
+  persistSession(session);
+  renderRanking(session);
+});
 $("systemShareLiveBtn").addEventListener("click", shareLiveLink);
 $("stopLiveBtn").addEventListener("click", stopLiveSharing);
 $("copyBtn").addEventListener("click", async () => {
@@ -1104,18 +1189,40 @@ swipeArea.addEventListener("touchend", event => {
 }, { passive: true });
 
 setInterval(() => {
-  if (liveRoomData) renderLiveViewer();
+  if (requestedLiveRoomId) {
+    const session = liveRoomData?.session;
+    const match = session && currentMatch(session);
+    if (match) $("liveTimer").textContent = formatDuration(displayedElapsed(session, match));
+    return;
+  }
   const session = currentSession();
-  if (session?.runtime.runningMatchId) renderScore();
+  if (session?.runtime.runningMatchId) $("timer").textContent = formatDuration(displayedElapsed(session, currentMatch(session)));
 }, 1000);
 
+function refreshShared() {
+  if (requestedLiveRoomId) {
+    getLiveRoom(requestedLiveRoomId).then(receiveLiveRoom).catch(() => startLivePolling(requestedLiveRoomId));
+  } else {
+    for (const sync of hosts.values()) sync.refresh();
+  }
+}
+window.addEventListener("offline", () => {
+  if (requestedLiveRoomId && liveRoomData?.live) {
+    $("liveStatusText").dataset.offline = "1";
+    $("liveStatusText").textContent = "已离线，当前比分可能不是最新";
+  }
+});
+window.addEventListener("online", refreshShared);
 document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState === "visible") refreshShared();
+  if (requestedLiveRoomId) return;
   const session = currentSession();
   if (document.visibilityState === "visible" && session?.runtime.runningMatchId) requestWakeLock();
 });
 window.addEventListener("beforeunload", () => {
   liveWatcher?.close?.();
   clearInterval(livePollTimer);
+  if (requestedLiveRoomId) return;
   const session = currentSession();
   if (session?.runtime.runningMatchId) {
     commitRunningTime(session);
@@ -1126,7 +1233,7 @@ window.addEventListener("beforeunload", () => {
 if ("serviceWorker" in navigator) {
   window.addEventListener("load", async () => {
     try {
-      const registration = await navigator.serviceWorker.register("./sw.js?v=16", { updateViaCache: "none" });
+      const registration = await navigator.serviceWorker.register("./sw.js?v=27", { updateViaCache: "none" });
       await registration.update();
     } catch (error) {
       console.warn("Service Worker 更新失败：", error);
@@ -1134,8 +1241,33 @@ if ("serviceWorker" in navigator) {
   });
 }
 
-if (requestedLiveRoomId) {
+function acceptGame() {
+  const hash = location.hash;
+  history.replaceState(null, "", location.pathname);
+  let game;
+  try {
+    game = readHandoff(hash);
+  } catch {
+    renderAll();
+    alert("本次赛程未能完整传入，请返回 GitHub 原页面重试。原记录仍在。");
+    return;
+  }
+  if (!confirm("接收本次活动并进入计分页？\n" + game.name + " · " + game.players.length + "人 · " + game.matches.length + "场\n队员：" + game.players.map(p => p.name).join("、"))) {
+    renderAll();
+    return;
+  }
+  upsertSession(store, game);
+  switchView("score");
+  startLiveSharing();
+}
+
+const forwarded = forwardedRoomUrl(location.href);
+if (forwarded) {
+  location.replace(forwarded);
+} else if (requestedLiveRoomId) {
   initLiveViewer(requestedLiveRoomId);
+} else if (location.origin === new URL(primarySiteUrl()).origin && location.hash.startsWith("#game=")) {
+  acceptGame();
 } else {
   renderAll();
 }

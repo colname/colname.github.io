@@ -11,17 +11,17 @@
   <title>YJUN羽毛球管理工具</title>
   <link rel="manifest" href="./manifest.webmanifest">
   <link rel="apple-touch-icon" href="./icon-180.png">
-  <link rel="stylesheet" href="./assets/app.css?v=21">
+  <link rel="stylesheet" href="./assets/app.css?v=24">
 </head>
 <body>
   <main class="live-app hidden" id="liveView">
     <header class="live-topbar">
       <div>
-        <span class="live-label">● 实时观战</span>
+        <span class="live-label" id="liveLabel">● 实时观战</span>
         <h1 id="liveSessionName">正在连接比赛</h1>
         <p id="liveStatusText">正在读取主持人的最新记录…</p>
       </div>
-      <span class="live-readonly">只读</span>
+      <span class="live-readonly" id="liveRole">只读</span>
     </header>
 
     <section class="live-current panel" id="liveCurrentPanel">
@@ -48,6 +48,17 @@
       <div class="timer" id="liveTimer">00:00</div>
     </section>
 
+    <section id="editor" class="panel hidden">
+      <div class="section-head"><h2>录入比分</h2><button id="followMatch" class="small-btn">回到当前场</button></div>
+      <select id="editMatch" aria-label="选择记分场次"></select>
+      <div class="edit-sides" id="editSides"></div>
+      <p class="note" id="editStatus" role="status"></p>
+      <div class="edit-actions">
+        <button id="saveScore" class="small-btn">同步比分</button>
+        <button id="completeScore" class="primary-btn">结束本场</button>
+      </div>
+    </section>
+
     <section class="panel">
       <div class="section-head">
         <h2>实时排名</h2>
@@ -62,7 +73,7 @@
     <section class="panel">
       <div class="section-head">
         <h2>全部赛程</h2>
-        <span class="live-section-meta">由主持人更新</span>
+        <span class="live-section-meta">实时同步</span>
       </div>
       <div class="round-list" id="liveRoundList"></div>
     </section>
@@ -145,6 +156,7 @@
             <span>不分男女，每两人搭档 1 次、交手 2 次，按个人成绩排名。</span>
           </div>
         </div>
+        <details class="levels"><summary>实力等级 · 选填</summary><div id="doubleLevels"></div></details>
         <button class="primary-btn" type="submit" id="generateDoublesBtn">生成双打赛程</button>
       </form>
 
@@ -176,6 +188,7 @@
           <strong>4人6场 · 5人10场</strong>
           <span>4人时每人3场，5人时每人4场；每两人交手一次，自动减少连续出场。</span>
         </div>
+        <details class="levels"><summary>实力等级 · 选填</summary><div id="singleLevels"></div></details>
         <button class="primary-btn" type="submit" id="generateSinglesBtn">生成单打轮转</button>
       </form>
 
@@ -188,7 +201,7 @@
         <section class="live-share-panel">
           <div class="live-share-head">
             <div>
-              <strong>📡 大家实时看</strong>
+              <strong>实时同步与多人记分</strong>
               <span id="liveShareStatus">未开启，只保存在你的手机</span>
             </div>
             <button type="button" class="small-btn" id="startLiveBtn">开启共享</button>
@@ -200,10 +213,17 @@
             </div>
             <p id="liveShareLink"></p>
             <div class="live-share-actions">
-              <button type="button" id="copyLiveBtn">复制链接</button>
-              <button type="button" id="systemShareLiveBtn">发给朋友</button>
+              <button type="button" id="copyLiveBtn">复制观战链接</button>
+              <button type="button" id="systemShareLiveBtn">分享观战</button>
               <button type="button" class="danger" id="stopLiveBtn">结束共享</button>
             </div>
+            <button type="button" class="small-btn" id="copyScorer">复制记分链接</button>
+            <div id="scorerHint" class="note">持记分链接可修改各场比分，仅发给记分员。</div>
+            <details class="levels hidden" id="directLinks">
+              <summary>GitHub 打不开？使用腾讯云直连</summary>
+              <button type="button" id="directViewer">复制腾讯云观战链接</button>
+              <button type="button" id="directScorer">复制腾讯云记分链接（仅私发）</button>
+            </details>
           </div>
         </section>
 
@@ -292,6 +312,7 @@
             <span>名次</span><span>队员</span><span>胜</span><span>负</span><span>净胜分</span>
           </div>
           <div id="rankingList"></div>
+          <label class="level-toggle"><input id="showLevels" type="checkbox" checked>排名和成绩图显示等级</label>
           <p class="note">胜场优先；胜场相同按净胜分排序。仅统计已完成的有效比分。</p>
         </section>
 
@@ -329,6 +350,11 @@
   </nav>
 
   <div class="toast" id="toast"></div>
-  <script type="module" src="./src/app.js?v=23"></script>
+  <dialog id="levelSheet" aria-labelledby="levelTitle">
+    <h2 id="levelTitle"></h2>
+    <div id="levelChoices"></div>
+    <div class="edit-actions"><button id="clearLevel" class="small-btn">不设置</button><button id="closeLevel" class="small-btn">取消</button></div>
+  </dialog>
+  <script type="module" src="./src/app.js?v=27"></script>
 </body>
 </html>

@@ -1,20 +1,24 @@
-const CACHE_NAME = "yjun-badminton-v23";
+const CACHE_NAME = "yjun-badminton-v27";
 const OFFLINE_ASSETS = [
   "./",
   "./index.html",
   "./manifest.webmanifest",
   "./icon-180.png",
   "./icon-512.png",
-  "./assets/app.css?v=21",
-  "./src/app.js?v=23",
+  "./assets/app.css?v=24",
+  "./src/app.js?v=27",
+  "./src/handoff.js?v=27",
+  "./src/host-sync.js?v=25",
+  "./src/editor.js?v=26",
+  "./src/levels.js?v=24",
   "./src/model.js?v=17",
   "./src/scheduler.js?v=20",
   "./src/roster.js?v=3",
   "./src/storage.js?v=8",
   "./src/ranking.js?v=9",
-  "./src/export.js?v=18",
+  "./src/export.js?v=24",
   "./src/cloud-config.js?v=12",
-  "./src/realtime.js?v=12"
+  "./src/realtime.js?v=24"
 ];
 
 self.addEventListener("install", event => {

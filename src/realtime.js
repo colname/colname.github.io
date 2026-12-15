@@ -56,9 +56,33 @@ export function roomIdFromUrl(url = globalThis.location?.href || "") {
 
 export function sessionForLive(session) {
   if (!session) return null;
-  const snapshot = JSON.parse(JSON.stringify(session));
-  delete snapshot.liveShare;
-  return snapshot;
+  const { liveShare, ...publicSession } = session;
+  return JSON.parse(JSON.stringify(publicSession));
+}
+
+const hex = bytes => Array.from(bytes, n => n.toString(16).padStart(2, "0")).join("");
+const secret = () => hex(crypto.getRandomValues(new Uint8Array(32)));
+
+export async function hashToken(token) {
+  return hex(new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(token))));
+}
+
+export async function submitRoomEdit(roomId, token, edit) {
+  const { app } = await client();
+  const { result } = await app.callFunction({
+    name: "rotationScore",
+    data: { ...edit, roomId, token }
+  });
+  if (!result?.ok) {
+    const message = {
+      CONFLICT: "这场比分已更新，请核对后重新提交",
+      CLOSED: "共享已结束或已过期",
+      DENIED: "记分链接无效，请找主持人重新获取",
+      INVALID: "请检查场次和比分"
+    }[result?.code];
+    throw Object.assign(new Error(message || "无法确认同步，请检查网络"), { code: result?.code });
+  }
+  return result.revision;
 }
 
 function loadSdk() {
@@ -136,6 +160,7 @@ async function client() {
       const ownerUid = await ensureAnonymousAuth(app);
       if (!ownerUid) throw new Error("无法取得实时共享身份");
       return {
+        app,
         db: app.database(),
         ownerUid
       };
@@ -150,7 +175,8 @@ async function client() {
 function roomDocument(session, roomId, ownerUid) {
   const now = new Date();
   return {
-    version: 1,
+    version: 2,
+    revision: 0,
     roomId,
     ownerUid,
     visibility: "public",
@@ -163,14 +189,27 @@ function roomDocument(session, roomId, ownerUid) {
 }
 
 export async function createLiveRoom(session) {
-  const { db, ownerUid } = await client();
+  const { app, db, ownerUid } = await client();
+  try {
+    const { result } = await app.callFunction({ name: "rotationScore", data: { action: "check" } });
+    if (result?.version !== 2) throw new Error();
+  } catch {
+    throw new Error("记分服务未连接，请检查网络或云函数部署");
+  }
+  const hostKey = secret();
+  const scorerKey = secret();
+  const hostHash = await hashToken(hostKey);
+  const scorerHash = await hashToken(scorerKey);
   let lastError = null;
   for (let attempt = 0; attempt < 4; attempt += 1) {
     const roomId = makeRoomCode();
     try {
-      await db.collection(COLLECTION_NAME).doc(roomId).set(roomDocument(session, roomId, ownerUid));
+      const room = roomDocument(session, roomId, ownerUid);
+      const result = await db.collection(COLLECTION_NAME).add({ _id: roomId, ...room, hostHash, scorerHash });
+      if (result?.code) throw new Error(result.message || "创建房间失败");
       return {
         roomId,
+        hostKey, scorerKey, revision: 0, base: room.session,
         url: buildLiveUrl(roomId)
       };
     } catch (error) {
@@ -181,16 +220,19 @@ export async function createLiveRoom(session) {
 }
 
 export async function updateLiveRoom(roomId, session, live = true) {
+  if (session.liveShare?.hostKey) {
+    return submitRoomEdit(roomId, session.liveShare.hostKey, {
+      action: live ? "host" : "close",
+      session: sessionForLive(session),
+      revision: session.liveShare.revision
+    });
+  }
   const { db } = await client();
   await db.collection(COLLECTION_NAME).doc(roomId).update({
     live,
     session: sessionForLive(session),
     updatedAt: new Date()
   });
-}
-
-export async function closeLiveRoom(roomId, session) {
-  return updateLiveRoom(roomId, session, false);
 }
 
 export async function getLiveRoom(roomId) {

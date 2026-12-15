@@ -1,0 +1,8 @@
+{
+  "name": "rotation-score",
+  "version": "1.0.0",
+  "private": true,
+  "type": "commonjs",
+  "main": "index.js",
+  "dependencies": { "@cloudbase/node-sdk": "4.2.2" }
+}
